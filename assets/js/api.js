@@ -132,6 +132,15 @@
         },
 
         /**
+         * Query string for the P1 Monitor history endpoints: the newest
+         * `limit` records, optionally only those whose local timestamp
+         * starts with `range` ('2025', '2025-11', '2025-11-14')
+         */
+        query(limit, range = null) {
+            return `limit=${limit}` + (range ? `&range=${encodeURIComponent(range)}` : '');
+        },
+
+        /**
          * Fetch with caching
          */
         async fetchCached(endpoint, options = {}) {
@@ -225,8 +234,8 @@
          * @param {number} limit - Number of days (default: 1)
          * @returns {Promise<Array>}
          */
-        async getHistoryDay(limit = 1) {
-            return this.fetch(`${this.BASE_PATH}/v1/powergas/day?limit=${limit}`);
+        async getHistoryDay(limit = 1, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/powergas/day?${this.query(limit, range)}`);
         },
 
         /**
@@ -234,8 +243,8 @@
          * @param {number} limit - Number of months (default: 12)
          * @returns {Promise<Array>}
          */
-        async getHistoryMonth(limit = 12) {
-            return this.fetch(`${this.BASE_PATH}/v1/powergas/month?limit=${limit}`);
+        async getHistoryMonth(limit = 12, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/powergas/month?${this.query(limit, range)}`);
         },
 
         /**
@@ -243,8 +252,8 @@
          * @param {number} limit - Number of years (default: 5)
          * @returns {Promise<Array>}
          */
-        async getHistoryYear(limit = 5) {
-            return this.fetch(`${this.BASE_PATH}/v1/powergas/year?limit=${limit}`);
+        async getHistoryYear(limit = 5, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/powergas/year?${this.query(limit, range)}`);
         },
 
         /**
@@ -252,8 +261,8 @@
          * @param {number} limit - Number of hours (default: 24)
          * @returns {Promise<Array>}
          */
-        async getHistoryHour(limit = 24) {
-            return this.fetchCached(`${this.BASE_PATH}/v1/powergas/hour?limit=${limit}`);
+        async getHistoryHour(limit = 24, range = null) {
+            return this.fetchCached(`${this.BASE_PATH}/v1/powergas/hour?${this.query(limit, range)}`);
         },
 
         // ========================================================================
@@ -269,8 +278,8 @@
          * @param {number} limit - Number of days (default: 1)
          * @returns {Promise<Array>}
          */
-        async getFinancial(limit = 1) {
-            return this.fetch(`${this.BASE_PATH}/v1/financial/day?limit=${limit}`);
+        async getFinancial(limit = 1, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/financial/day?${this.query(limit, range)}`);
         },
 
         /**
@@ -278,8 +287,8 @@
          * @param {number} limit - Number of months (default: 12)
          * @returns {Promise<Array>}
          */
-        async getFinancialMonth(limit = 12) {
-            return this.fetch(`${this.BASE_PATH}/v1/financial/month?limit=${limit}`);
+        async getFinancialMonth(limit = 12, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/financial/month?${this.query(limit, range)}`);
         },
 
         /**
@@ -287,8 +296,8 @@
          * @param {number} limit - Number of years (default: 5)
          * @returns {Promise<Array>}
          */
-        async getFinancialYear(limit = 5) {
-            return this.fetch(`${this.BASE_PATH}/v1/financial/year?limit=${limit}`);
+        async getFinancialYear(limit = 5, range = null) {
+            return this.fetch(`${this.BASE_PATH}/v1/financial/year?${this.query(limit, range)}`);
         },
 
         // ========================================================================
@@ -324,7 +333,7 @@
          * @param {number} limit - Number of records to fetch
          * @returns {Promise<Array>} Array of weather records (named properties)
          */
-        async getWeatherHistory(period = 'hours', limit = 24) {
+        async getWeatherHistory(period = 'hours', limit = 24, range = null) {
             try {
                 const periodMap = {
                     hours: 'hour',
@@ -336,7 +345,7 @@
                 if (!endpoint) return [];
 
                 const data = await this.fetch(
-                    `${this.BASE_PATH}/v1/weather/${endpoint}?limit=${limit}`
+                    `${this.BASE_PATH}/v1/weather/${endpoint}?${this.query(limit, range)}`
                 );
                 return Array.isArray(data) ? data : [];
             } catch (error) {
@@ -388,9 +397,10 @@
          * @param {Array} points - chart points with unixTimestamp
          * @param {string} period - 'hours', 'days', 'months', 'years'
          * @param {number} limit - number of buckets
+         * @param {string|null} range - only this focus (see P1Utils.focusPeriod)
          */
-        async attachWeather(points, period, limit) {
-            const weather = this.processTemperatureData(await this.getWeatherHistory(period, limit), period);
+        async attachWeather(points, period, limit, range = null) {
+            const weather = this.processTemperatureData(await this.getWeatherHistory(period, limit, range), period);
             return this.joinWeather(points, weather, period);
         },
 
@@ -459,10 +469,16 @@
          * @param {string} period - 'hours', 'days', 'months', 'years'
          * @param {number} limit - Buckets per window
          * @param {boolean} includeTemperature - Join weather onto the points
-         * @param {Object} options - { page: 0 }
+         * With options.focus ('2025', '2025-11', '2025-11-14') the window is
+         * that calendar unit instead, and `previous` the unit before it; see
+         * getElectricityFocus().
+         *
+         * @param {Object} options - { page: 0, focus: null }
          * @returns {Promise<Object|null>} { period, limit, page, chartData, stats, previous }
          */
         async getElectricityData(period = 'hours', limit = 24, includeTemperature = false, options = {}) {
+            if (options.focus) return this.getElectricityFocus(options.focus, includeTemperature);
+
             const page = Math.max(0, options.page || 0);
             const fetchLimit = limit * (page + 2);
 
@@ -528,6 +544,73 @@
         },
 
         /**
+         * Rows of one focus and of the unit before it, newest first as the
+         * API returns them. `fetcher(limit, range)` is one of the history or
+         * financial getters. A focus on the unit in progress (this month)
+         * is compared with the same number of buckets of the one before
+         * (1-12 dec against 1-12 nov), not with all of it.
+         */
+        async focusRows(focus, fetcher) {
+            const previousFocus = P1Utils.focusShift(focus, -1);
+            // +1: a day with the change to winter time has 25 hours
+            const limit = P1Utils.focusBuckets(focus) + 1;
+            const localTime = (row) => row.TIMESTAMP_lOCAL;
+
+            const [current, previous] = await Promise.all([
+                fetcher(limit, focus).then(rows => P1Utils.rowsInFocus(rows, focus, localTime)),
+                fetcher(limit, previousFocus).then(rows => P1Utils.rowsInFocus(rows, previousFocus, localTime)).catch(() => [])
+            ]);
+
+            let comparable = previous;
+            if (P1Utils.focusIsCurrent(focus) && current.length && previous.length > current.length) {
+                // Newest first: keep the oldest `current.length` rows
+                comparable = previous.slice(previous.length - current.length);
+            }
+            return { current, previous: comparable, hasOlder: previous.length > 0 };
+        },
+
+        /**
+         * Electricity (and gas) for one focus, shaped like getElectricityData()
+         */
+        async getElectricityFocus(focus, includeTemperature = false) {
+            const period = P1Utils.focusPeriod(focus);
+            if (!period) throw new Error('Invalid focus: ' + focus);
+
+            const history = { hours: 'getHistoryHour', days: 'getHistoryDay', months: 'getHistoryMonth' }[period];
+            const financial = { days: 'getFinancial', months: 'getFinancialMonth' }[period];
+
+            const [rows, financialRows] = await Promise.all([
+                this.focusRows(focus, (limit, range) => this[history](limit, range)),
+                financial
+                    ? this.focusRows(focus, (limit, range) => this[financial](limit, range)).catch(() => null)
+                    : Promise.resolve(null)
+            ]);
+
+            const current = rows.current.slice().reverse();
+            const previous = rows.previous.slice().reverse();
+            if (current.length === 0) return null;
+
+            let temperatureMap = null;
+            if (includeTemperature) {
+                const weatherData = await this.getWeatherHistory(period, P1Utils.focusBuckets(focus) + 1, focus);
+                temperatureMap = this.processTemperatureData(weatherData, period);
+            }
+
+            const financialData = financialRows ? financialRows.current.concat(financialRows.previous) : null;
+
+            return {
+                period,
+                focus,
+                limit: current.length,
+                page: 0,
+                chartData: current.map(row => this.electricityPoint(row, period, temperatureMap)),
+                stats: this.electricityStats(current, financialData),
+                previous: previous.length ? this.electricityStats(previous, financialData) : null,
+                hasOlder: rows.hasOlder
+            };
+        },
+
+        /**
          * Costs per bucket from P1 Monitor's financial data, windowed like
          * getElectricityData(): page 0 is the newest `limit` buckets, and the
          * window before it is returned as `previous` for comparisons.
@@ -543,6 +626,8 @@
          *   revenue is negative (money received), so it stacks below zero.
          */
         async getCostData(period = 'days', limit = 7, options = {}) {
+            if (options.focus) return this.getCostFocus(options.focus);
+
             const page = Math.max(0, options.page || 0);
             const fetchLimit = limit * (page + 2);
 
@@ -574,6 +659,38 @@
                 stats: this.costStats(current),
                 previous: previous.length === limit ? this.costStats(previous) : null,
                 hasOlder: previous.length > 0
+            };
+        },
+
+        /**
+         * Costs for one focus ('2025' in months, '2025-11' in days), shaped
+         * like getCostData(). P1 Monitor has no hourly financial data.
+         */
+        async getCostFocus(focus) {
+            const period = P1Utils.focusPeriod(focus);
+            const financial = { days: 'getFinancial', months: 'getFinancialMonth' }[period];
+            const history = { days: 'getHistoryDay', months: 'getHistoryMonth' }[period];
+            if (!financial) throw new Error('No financial data for focus: ' + focus);
+
+            const [rows, powergas] = await Promise.all([
+                this.focusRows(focus, (limit, range) => this[financial](limit, range)),
+                this.focusRows(focus, (limit, range) => this[history](limit, range)).catch(() => null)
+            ]);
+            const volumes = powergas ? powergas.current.concat(powergas.previous) : null;
+
+            const current = this.guardGasCost(rows.current, volumes).slice().reverse().map(r => this.costPoint(r));
+            const previous = this.guardGasCost(rows.previous, volumes).slice().reverse().map(r => this.costPoint(r));
+            if (current.length === 0) return null;
+
+            return {
+                period,
+                focus,
+                limit: current.length,
+                page: 0,
+                chartData: current,
+                stats: this.costStats(current),
+                previous: previous.length ? this.costStats(previous) : null,
+                hasOlder: rows.hasOlder
             };
         },
 
@@ -738,6 +855,7 @@
                 gasCost,
                 costIsEstimate: financial.length === 0,
                 average: rows.length > 0 ? totalConsumption / rows.length : 0,
+                count: rows.length,
                 peakConsumption,
                 from: first,
                 to: last

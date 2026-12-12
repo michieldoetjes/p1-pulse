@@ -23,14 +23,25 @@
  *   });
  *   section.init();
  *
- * state = { period, zoom, page, temperature }. page 0 is the newest window,
- * page 1 the one before it, and so on.
+ * state = { period, zoom, page, temperature, focus }. page 0 is the newest
+ * window, page 1 the one before it, and so on.
+ *
+ * Drill-down: clicking a bar (or its row in the table view) opens that
+ * bucket in the next finer period: a year in months, a month in days, a
+ * day in hours. state.focus is then that unit ('2025', '2025-11',
+ * '2025-11-14', see P1Utils.focusPeriod), prev/next step through units of
+ * the same size and a breadcrumb leads back up. Drilling adds a browser
+ * history entry, so the back button goes up a level too. The page's load()
+ * receives the focus in state and fetches that unit (P1 Monitor `range`).
+ * Pass `drill: false` to turn this off for a page.
  */
 
 (function() {
     'use strict';
 
     const PERIODS = ['hours', 'days', 'months', 'years'];
+    // The finer period a bucket opens in
+    const CHILD = { years: 'months', months: 'days', days: 'hours' };
     const STORAGE_PREFIX = 'p1pulse.section.';
 
     function readStorage(key) {
@@ -170,8 +181,90 @@
                         this.bindTableToggle();
                     }
 
+                    this.bindDrill();
+
                     this.reload();
                     this.startLive();
+                },
+
+                /**
+                 * Drill-down wiring: bar clicks on the chart, and the back
+                 * button restoring an earlier level from the URL
+                 */
+                bindDrill() {
+                    if (config.drill === false) return;
+
+                    if (config.chart && typeof config.chart.setSelectable === 'function') {
+                        config.chart.setSelectable(
+                            (period) => this.canDrill(period),
+                            (point, period) => this.drillInto(P1Utils.focusForBucket(point.unixTimestamp, period))
+                        );
+                    }
+
+                    window.addEventListener('popstate', () => {
+                        const next = this.initialState();
+                        if (next.focus === this.state.focus && next.period === this.state.period) return;
+                        this.state = next;
+                        this.hasOlder = true;
+                        this.renderToolbar();
+                        this.reload();
+                    });
+                },
+
+                /**
+                 * True when buckets of `period` can be opened: the finer
+                 * period is one this page offers
+                 */
+                canDrill(period) {
+                    return config.drill !== false && !!CHILD[period] && this.periods().includes(CHILD[period]);
+                },
+
+                drillInto(focus) {
+                    const period = P1Utils.focusPeriod(focus);
+                    if (!period || !this.periods().includes(period)) return;
+                    this.navigate({ focus, period }, true);
+                },
+
+                /**
+                 * One level up: day → month → year → the years overview
+                 */
+                drillUp() {
+                    const { focus } = this.state;
+                    if (!focus) return;
+                    const parent = P1Utils.focusParent(focus);
+                    if (parent && this.periods().includes(P1Utils.focusPeriod(parent))) {
+                        this.navigate({ focus: parent, period: P1Utils.focusPeriod(parent) }, true);
+                    } else {
+                        this.navigate({ focus: null, period: 'years' }, true);
+                    }
+                },
+
+                /**
+                 * Switch focus/period. push: add a history entry (drilling in
+                 * or out), otherwise replace the current one.
+                 */
+                navigate({ focus, period }, push) {
+                    if (!this.periods().includes(period)) period = this.periods()[this.periods().length - 1];
+                    const leavingFocus = this.state.focus && !focus;
+                    this.state.focus = focus || null;
+                    this.state.period = period;
+                    this.state.page = 0;
+                    if (leavingFocus || !validZoom(period, this.state.zoom)) {
+                        const stored = readStorage(STORAGE_PREFIX + config.id) || {};
+                        this.state.zoom = stored.period === period && validZoom(period, stored.zoom)
+                            ? stored.zoom
+                            : P1Utils.defaultZooms[period];
+                    }
+                    this.hasOlder = true;
+                    if (push) {
+                        try {
+                            window.history.pushState(null, '', this.stateUrl());
+                        } catch (e) {
+                            // History unavailable: reload() still replaces the URL
+                        }
+                    }
+                    this.renderToolbar();
+                    this.reload();
                 },
 
                 /**
@@ -220,7 +313,17 @@
                         ? params.get('temp') === '1'
                         : !!stored.temperature;
 
-                    return { period, zoom, page, temperature };
+                    // A drilled-down view: the focus decides the period
+                    let focus = params.get('focus');
+                    const focusPeriod = P1Utils.focusPeriod(focus);
+                    if (config.drill !== false && focusPeriod && periods.includes(focusPeriod)) {
+                        period = focusPeriod;
+                        if (!validZoom(period, zoom)) zoom = P1Utils.defaultZooms[period];
+                    } else {
+                        focus = null;
+                    }
+
+                    return { period, zoom, page: focus ? 0 : page, temperature, focus };
                 },
 
                 /**
@@ -233,22 +336,36 @@
                 },
 
                 persistState() {
-                    const { period, zoom, page, temperature } = this.state;
+                    const { period, zoom, temperature, focus } = this.state;
                     const stored = readStorage(STORAGE_PREFIX + config.id) || {};
-                    writeStorage(STORAGE_PREFIX + config.id, { ...stored, period, zoom, temperature });
+                    // A drilled-down view lives in the URL only: the next
+                    // visit opens the overview that was chosen last
+                    writeStorage(STORAGE_PREFIX + config.id, focus
+                        ? { ...stored, temperature }
+                        : { ...stored, period, zoom, temperature });
 
-                    const params = new URLSearchParams(window.location.search);
-                    params.set('period', period);
-                    params.set('range', zoom);
-                    if (page > 0) params.set('offset', page); else params.delete('offset');
-                    if (temperature) params.set('temp', '1'); else params.delete('temp');
-
-                    const url = `${window.location.pathname}?${params.toString()}`;
                     try {
-                        window.history.replaceState(null, '', url);
+                        window.history.replaceState(null, '', this.stateUrl());
                     } catch (e) {
                         // Some embedded viewers disallow history changes; state still works
                     }
+                },
+
+                stateUrl() {
+                    const { period, zoom, page, temperature, focus } = this.state;
+                    const params = new URLSearchParams(window.location.search);
+                    params.set('period', period);
+                    if (focus) {
+                        params.set('focus', focus);
+                        params.delete('range');
+                        params.delete('offset');
+                    } else {
+                        params.delete('focus');
+                        params.set('range', zoom);
+                        if (page > 0) params.set('offset', page); else params.delete('offset');
+                    }
+                    if (temperature) params.set('temp', '1'); else params.delete('temp');
+                    return `${window.location.pathname}?${params.toString()}`;
                 },
 
                 bindToolbar() {
@@ -266,8 +383,20 @@
                         });
                     });
 
-                    toolbar.querySelector('[data-nav="prev"]')?.addEventListener('click', () => this.setPage(this.state.page + 1));
-                    toolbar.querySelector('[data-nav="next"]')?.addEventListener('click', () => this.setPage(this.state.page - 1));
+                    toolbar.querySelector('[data-nav="prev"]')?.addEventListener('click', () => this.step(1));
+                    toolbar.querySelector('[data-nav="next"]')?.addEventListener('click', () => this.step(-1));
+
+                    toolbar.querySelector('[data-drill-crumbs]')?.addEventListener('click', (e) => {
+                        const target = e.target.closest('[data-crumb]');
+                        if (!target) return;
+                        if (target.dataset.crumb === 'up') {
+                            this.drillUp();
+                        } else if (target.dataset.crumb === 'root') {
+                            this.navigate({ focus: null, period: target.dataset.period }, true);
+                        } else {
+                            this.drillInto(target.dataset.crumb);
+                        }
+                    });
 
                     toolbar.querySelector('[data-range-select]')?.addEventListener('change', (e) => {
                         this.setZoom(parseInt(e.target.value, 10));
@@ -282,7 +411,9 @@
 
                 renderToolbar() {
                     if (!toolbar) return;
-                    const { period, zoom, page, temperature } = this.state;
+                    const { period, zoom, page, temperature, focus } = this.state;
+                    toolbar.classList.toggle('is-focused', !!focus);
+                    this.renderCrumbs();
 
                     toolbar.querySelectorAll('.period-tab').forEach(tab => {
                         const active = tab.dataset.period === period;
@@ -320,7 +451,7 @@
                     }
 
                     const next = toolbar.querySelector('[data-nav="next"]');
-                    if (next) next.disabled = page === 0;
+                    if (next) next.disabled = focus ? P1Utils.focusIsCurrent(focus) : page === 0;
                     const prev = toolbar.querySelector('[data-nav="prev"]');
                     if (prev) prev.disabled = !this.hasOlder;
 
@@ -329,7 +460,13 @@
                 },
 
                 setPeriod(period) {
-                    if (period === this.state.period || !this.periods().includes(period)) return;
+                    if (!this.periods().includes(period)) return;
+                    // A tab leaves a drilled-down view, also its own tab
+                    if (this.state.focus) {
+                        this.navigate({ focus: null, period }, false);
+                        return;
+                    }
+                    if (period === this.state.period) return;
                     this.state.period = period;
                     this.state.zoom = P1Utils.defaultZooms[period];
                     this.state.page = 0;
@@ -345,6 +482,87 @@
                     this.hasOlder = true;
                     this.renderToolbar();
                     this.reload();
+                },
+
+                /**
+                 * Back (+1) or forward (-1) one window, or with a focus one
+                 * unit of the same size (the previous or next month)
+                 */
+                step(direction) {
+                    const { focus } = this.state;
+                    if (!focus) {
+                        this.setPage(this.state.page + direction);
+                        return;
+                    }
+                    const target = P1Utils.focusShift(focus, -direction);
+                    if (direction < 0 && P1Utils.focusIsCurrent(focus)) return;
+                    this.state.focus = target;
+                    this.hasOlder = true;
+                    this.renderToolbar();
+                    this.reload();
+                },
+
+                /**
+                 * Breadcrumb for a drilled-down view:
+                 * [↑] Alle jaren / 2025 / nov / 14 nov
+                 */
+                renderCrumbs() {
+                    const el = toolbar.querySelector('[data-drill-crumbs]');
+                    if (!el) return;
+                    const { focus } = this.state;
+                    el.hidden = !focus;
+                    if (!focus) {
+                        el.replaceChildren();
+                        return;
+                    }
+
+                    const levels = [];
+                    for (let f = focus; f; f = P1Utils.focusParent(f)) levels.unshift(f);
+
+                    const parent = P1Utils.focusParent(focus);
+                    const up = document.createElement('button');
+                    up.type = 'button';
+                    up.className = 'icon-button drill-up';
+                    up.dataset.crumb = 'up';
+                    const upLabel = `Terug naar ${parent ? P1Utils.focusLabel(parent) : 'alle jaren'}`;
+                    up.setAttribute('aria-label', upLabel);
+                    up.title = upLabel;
+                    up.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></svg>';
+
+                    const list = document.createElement('ol');
+                    list.className = 'drill-crumb-list';
+
+                    const item = (content) => {
+                        const li = document.createElement('li');
+                        li.appendChild(content);
+                        list.appendChild(li);
+                    };
+                    const button = (label, crumb, extra = {}) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'drill-crumb';
+                        b.dataset.crumb = crumb;
+                        Object.assign(b.dataset, extra);
+                        b.textContent = label;
+                        return b;
+                    };
+
+                    if (this.periods().includes('years')) {
+                        item(button('Alle jaren', 'root', { period: 'years' }));
+                    }
+                    levels.forEach(f => {
+                        if (f === focus) {
+                            const span = document.createElement('span');
+                            span.className = 'drill-crumb is-current';
+                            span.setAttribute('aria-current', 'page');
+                            span.textContent = P1Utils.focusCrumb(f);
+                            item(span);
+                        } else if (this.periods().includes(P1Utils.focusPeriod(f))) {
+                            item(button(P1Utils.focusCrumb(f), f));
+                        }
+                    });
+
+                    el.replaceChildren(up, list);
                 },
 
                 setPage(page) {
@@ -366,6 +584,10 @@
                 setPeriodLabel(from, to) {
                     const label = toolbar && toolbar.querySelector('[data-period-label]');
                     if (!label) return;
+                    if (this.state.focus) {
+                        label.textContent = P1Utils.focusLabel(this.state.focus);
+                        return;
+                    }
                     label.textContent = from && to
                         ? P1Utils.formatRange(from, to, this.state.period)
                         : P1Utils.rangeLabel(this.state.period, this.state.zoom);

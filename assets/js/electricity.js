@@ -40,8 +40,8 @@
             this.section.init();
         },
 
-        async load({ period, zoom, page, temperature }, isCurrent) {
-            const data = await window.P1API.getElectricityData(period, zoom, temperature, { page });
+        async load({ period, zoom, page, temperature, focus }, isCurrent) {
+            const data = await window.P1API.getElectricityData(period, zoom, temperature, { page, focus });
             if (!isCurrent()) return null;
 
             if (!data) {

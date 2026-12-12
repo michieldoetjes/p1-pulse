@@ -3,7 +3,8 @@
  * Building blocks for section pages (Elektriciteit, Gas, Zon, ...)
  *
  * Every section page is the same three parts, in this order:
- *   section_toolbar()  period tabs, back/forward, range, overlays
+ *   section_toolbar()  period tabs, back/forward, range, overlays and the
+ *                      drill-down breadcrumb
  *   kpi_strip()        the KPI cards, in the fixed order
  *                      Nu, Totaal, Kosten, Gemiddeld, Piek, one extra
  *   chart_card()       chart with legend and loading / empty / error states
@@ -61,6 +62,8 @@ function section_toolbar(array $opts = []) {
                             <?php endif; ?>
                         </div>
                     </div>
+
+                    <nav class="drill-crumbs" data-drill-crumbs aria-label="Inzoomniveau" hidden></nav>
                 </div>
     <?php
 }

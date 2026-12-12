@@ -46,8 +46,9 @@
             this.section.init();
         },
 
-        async fetchWindow(period, zoom, offset) {
-            const response = await fetch(`/custom/api/solar.php?period=${period}&zoom=${zoom}&offset=${offset}`);
+        async fetchWindow(period, zoom, offset, range = null) {
+            const query = `period=${period}&zoom=${zoom}&offset=${offset}` + (range ? `&range=${encodeURIComponent(range)}` : '');
+            const response = await fetch(`/custom/api/solar.php?${query}`);
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const payload = await response.json();
 
@@ -61,7 +62,52 @@
             return payload || {};
         },
 
-        async load({ period, zoom, page, temperature }, isCurrent) {
+        /**
+         * One drilled-down unit ('2025', '2025-11', '2025-11-14')
+         */
+        async fetchFocus(period, focus) {
+            const payload = await this.fetchWindow(period, P1Utils.focusBuckets(focus) + 1, 0, focus);
+            payload.chartData = P1Utils.rowsInFocus(payload.chartData || [], focus, (row) => row.timestamp);
+            return payload;
+        },
+
+        async loadFocus({ period, temperature, focus }, isCurrent) {
+            const previousFocus = P1Utils.focusShift(focus, -1);
+            const [current, previous] = await Promise.all([
+                this.fetchFocus(period, focus),
+                this.fetchFocus(period, previousFocus).catch(() => ({ chartData: [] }))
+            ]);
+            if (!isCurrent()) return null;
+
+            let points = current.chartData;
+            if (!points.length) {
+                this.chart.setData([], period);
+                return { empty: true, hasOlder: previous.chartData.length > 0 };
+            }
+
+            if (temperature) {
+                points = await window.P1API.attachWeather(points, period, P1Utils.focusBuckets(focus) + 1, focus);
+                if (!isCurrent()) return null;
+            }
+
+            // The unit in progress is compared with as many buckets of the one before
+            let previousPoints = previous.chartData;
+            if (P1Utils.focusIsCurrent(focus)) previousPoints = previousPoints.slice(0, points.length);
+
+            this.chart.setData(points, period, { temperature });
+            this.updateKpis(points, current.stats, previousPoints.length ? previousPoints : null, period, points.length,
+                previousPoints.length);
+
+            return {
+                from: points[0].unixTimestamp,
+                to: points[points.length - 1].unixTimestamp,
+                hasOlder: previous.chartData.length > 0
+            };
+        },
+
+        async load({ period, zoom, page, temperature, focus }, isCurrent) {
+            if (focus) return this.loadFocus({ period, temperature, focus }, isCurrent);
+
             const [current, previous] = await Promise.all([
                 this.fetchWindow(period, zoom, page * zoom),
                 this.fetchWindow(period, zoom, (page + 1) * zoom)
@@ -106,11 +152,11 @@
             };
         },
 
-        updateKpis(points, stats, previousPoints, period, zoom) {
+        updateKpis(points, stats, previousPoints, period, zoom, previousZoom = zoom) {
             decimals = P1Utils.amountDecimals(period);
             const s = this.section;
             const cur = this.totals(points, stats, period, zoom);
-            const prev = previousPoints ? this.totals(previousPoints, null, period, zoom) : {};
+            const prev = previousPoints ? this.totals(previousPoints, null, period, previousZoom) : {};
 
             s.setKpi('total', {
                 value: kwh(cur.energy),
