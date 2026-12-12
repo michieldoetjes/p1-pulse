@@ -129,15 +129,72 @@ function getCurrentData() {
 }
 
 /**
+ * WHERE clause for a drill-down range: the records of one calendar unit,
+ * in the period one level finer.
+ *   hours   'YYYY-MM-DD'  the hours of that day (server time zone)
+ *   days    'YYYY-MM'     the days of that month
+ *   months  'YYYY'        the months of that year
+ * No range gives no clause (the newest N records, as before).
+ *
+ * @param string $period
+ * @param string|null $range validated by validRange()
+ * @return array ['sql' => string, 'params' => array]
+ */
+function rangeWhere($period, $range) {
+    if ($range === null) {
+        return ['sql' => '', 'params' => []];
+    }
+
+    switch ($period) {
+        case 'hours':
+            $start = strtotime($range . ' 00:00:00');
+            $end = strtotime('+1 day', $start);
+            return [
+                'sql' => 'WHERE timestamp >= :range_start AND timestamp < :range_end',
+                'params' => [':range_start' => $start, ':range_end' => $end]
+            ];
+        case 'days':
+            return ['sql' => 'WHERE date LIKE :range_prefix', 'params' => [':range_prefix' => $range . '-%']];
+        case 'months':
+            return ['sql' => 'WHERE year = :range_year', 'params' => [':range_year' => (int)$range]];
+    }
+
+    return ['sql' => '', 'params' => []];
+}
+
+/**
+ * A range is valid when it is a real calendar unit of the size that the
+ * period is one level finer than: a day for hours, a month for days, a
+ * year for months. Years have no range.
+ *
+ * @return bool
+ */
+function validRange($period, $range) {
+    $patterns = [
+        'hours'  => '/^(\d{4})-(\d{2})-(\d{2})$/',
+        'days'   => '/^(\d{4})-(\d{2})$/',
+        'months' => '/^(\d{4})$/',
+    ];
+    if (!isset($patterns[$period]) || !preg_match($patterns[$period], $range, $m)) {
+        return false;
+    }
+    $month = isset($m[2]) ? (int)$m[2] : 1;
+    $day = isset($m[3]) ? (int)$m[3] : 1;
+    return checkdate($month, $day, (int)$m[1]);
+}
+
+/**
  * Get hourly solar data - FIXED to get most recent N hours
  */
-function getHourlyData($zoom, $offset = 0) {
+function getHourlyData($zoom, $offset = 0, $range = null) {
     $db = getSolarDB();
     if (!$db) {
         return ['chartData' => [], 'stats' => getEmptyStats()];
     }
     
     try {
+        $where = rangeWhere('hours', $range);
+
         // Get most recent N hourly records (reversed chronologically)
         $stmt = $db->prepare("
             SELECT 
@@ -148,12 +205,16 @@ function getHourlyData($zoom, $offset = 0) {
                 power_min,
                 samples
             FROM solar_hourly 
+            {$where['sql']}
             ORDER BY timestamp DESC 
             LIMIT :limit OFFSET :offset
         ");
         
         $stmt->bindValue(':limit', (int)$zoom, PDO::PARAM_INT);
         $stmt->bindValue(':offset', (int)$offset, PDO::PARAM_INT);
+        foreach ($where['params'] as $name => $value) {
+            $stmt->bindValue($name, $value);
+        }
         $stmt->execute();
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -219,13 +280,15 @@ function getHourlyData($zoom, $offset = 0) {
 /**
  * Get daily solar data - FIXED to get most recent N days
  */
-function getDailyData($zoom, $offset = 0) {
+function getDailyData($zoom, $offset = 0, $range = null) {
     $db = getSolarDB();
     if (!$db) {
         return ['chartData' => [], 'stats' => getEmptyStats()];
     }
     
     try {
+        $where = rangeWhere('days', $range);
+
         // Get most recent N daily records
         $stmt = $db->prepare("
             SELECT 
@@ -237,12 +300,16 @@ function getDailyData($zoom, $offset = 0) {
                 hours_sunlight,
                 capacity_factor
             FROM solar_daily 
+            {$where['sql']}
             ORDER BY date DESC 
             LIMIT :limit OFFSET :offset
         ");
         
         $stmt->bindValue(':limit', (int)$zoom, PDO::PARAM_INT);
         $stmt->bindValue(':offset', (int)$offset, PDO::PARAM_INT);
+        foreach ($where['params'] as $name => $value) {
+            $stmt->bindValue($name, $value);
+        }
         $stmt->execute();
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -305,13 +372,15 @@ function getDailyData($zoom, $offset = 0) {
 /**
  * Get monthly solar data - FIXED
  */
-function getMonthlyData($zoom, $offset = 0) {
+function getMonthlyData($zoom, $offset = 0, $range = null) {
     $db = getSolarDB();
     if (!$db) {
         return ['chartData' => [], 'stats' => getEmptyStats()];
     }
     
     try {
+        $where = rangeWhere('months', $range);
+
         $stmt = $db->prepare("
             SELECT 
                 year,
@@ -323,12 +392,16 @@ function getMonthlyData($zoom, $offset = 0) {
                 avg_daily_production,
                 capacity_factor
             FROM solar_monthly 
+            {$where['sql']}
             ORDER BY year DESC, month DESC 
             LIMIT :limit OFFSET :offset
         ");
         
         $stmt->bindValue(':limit', (int)$zoom, PDO::PARAM_INT);
         $stmt->bindValue(':offset', (int)$offset, PDO::PARAM_INT);
+        foreach ($where['params'] as $name => $value) {
+            $stmt->bindValue($name, $value);
+        }
         $stmt->execute();
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -411,6 +484,9 @@ function getYearlyData($zoom, $offset = 0) {
         
         $stmt->bindValue(':limit', (int)$zoom, PDO::PARAM_INT);
         $stmt->bindValue(':offset', (int)$offset, PDO::PARAM_INT);
+        foreach ($where['params'] as $name => $value) {
+            $stmt->bindValue($name, $value);
+        }
         $stmt->execute();
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -499,21 +575,29 @@ $offset = isset($_GET['offset']) ? (int)$_GET['offset'] : 0;
 if ($offset < 0) $offset = 0;
 if ($offset > 100000) $offset = 100000;
 
+// Drill-down: only the records of one year, month or day (see rangeWhere)
+$range = isset($_GET['range']) && $_GET['range'] !== '' ? (string)$_GET['range'] : null;
+if ($range !== null) {
+    $offset = 0;
+}
+
 try {
     if ($action === 'current') {
         // Current/realtime data
         $response = getCurrentData();
+    } elseif ($period && $range !== null && !validRange($period, $range)) {
+        $response = ['error' => 'Invalid range'];
     } elseif ($period) {
         // Historical data
         switch ($period) {
             case 'hours':
-                $result = getHourlyData($zoom, $offset);
+                $result = getHourlyData($zoom, $offset, $range);
                 break;
             case 'days':
-                $result = getDailyData($zoom, $offset);
+                $result = getDailyData($zoom, $offset, $range);
                 break;
             case 'months':
-                $result = getMonthlyData($zoom, $offset);
+                $result = getMonthlyData($zoom, $offset, $range);
                 break;
             case 'years':
                 $result = getYearlyData($zoom, $offset);
@@ -529,6 +613,11 @@ try {
             'chartData' => $result['chartData'] ?? [],
             'stats' => $result['stats'] ?? getEmptyStats()
         ];
+
+        // Echoed only for a drill-down request, so other responses keep their shape
+        if ($range !== null) {
+            $response['range'] = $range;
+        }
 
         // Additive: clients that ignore this key still see the empty data they
         // saw before, but an unavailable database is no longer silent.

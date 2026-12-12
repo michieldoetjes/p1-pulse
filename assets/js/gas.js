@@ -41,11 +41,11 @@
             this.section.init();
         },
 
-        async load({ period, zoom, page, temperature }, isCurrent) {
+        async load({ period, zoom, page, temperature, focus }, isCurrent) {
             const [data, weatherRows] = await Promise.all([
-                window.P1API.getElectricityData(period, zoom, false, { page }),
+                window.P1API.getElectricityData(period, zoom, false, { page, focus }),
                 // Current and previous window, for degree days in both
-                window.P1API.getWeatherHistory(period, zoom * (page + 2))
+                focus ? this.focusWeather(focus, period) : window.P1API.getWeatherHistory(period, zoom * (page + 2))
             ]);
             if (!isCurrent()) return null;
 
@@ -61,6 +61,21 @@
             this.updateKpis(points, data, weatherRows, period);
 
             return { from: data.stats.from, to: data.stats.to, hasOlder: data.hasOlder };
+        },
+
+        /**
+         * Weather of a drilled-down unit and of the one before it
+         */
+        async focusWeather(focus, period) {
+            const limit = P1Utils.focusBuckets(focus) + 1;
+            const previousFocus = P1Utils.focusShift(focus, -1);
+            const [current, previous] = await Promise.all([
+                window.P1API.getWeatherHistory(period, limit, focus),
+                window.P1API.getWeatherHistory(period, limit, previousFocus)
+            ]);
+            const localTime = (row) => row.TIMESTAMP_lOCAL || parseInt(row.TIMESTAMP_UTC);
+            return P1Utils.rowsInFocus(current, focus, localTime)
+                .concat(P1Utils.rowsInFocus(previous, previousFocus, localTime));
         },
 
         updateKpis(points, { stats, previous }, weatherRows, period) {
@@ -84,7 +99,8 @@
             });
 
             const average = values.length ? total / values.length : 0;
-            const previousAverage = previous ? prev.totalGas / points.length : undefined;
+            // Per bucket of the previous window (a previous month can be longer)
+            const previousAverage = previous ? prev.totalGas / (prev.count || points.length) : undefined;
             s.setKpi('average', {
                 value: m3(average),
                 sub: `per ${P1Utils.periodLabelsSingular[period] || 'periode'}`,

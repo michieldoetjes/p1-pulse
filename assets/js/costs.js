@@ -52,8 +52,8 @@
             this.section.init();
         },
 
-        async load({ period, zoom, page }, isCurrent) {
-            const data = await window.P1API.getCostData(period, zoom, { page });
+        async load({ period, zoom, page, focus }, isCurrent) {
+            const data = await window.P1API.getCostData(period, zoom, { page, focus });
             if (!isCurrent()) return null;
 
             if (!data) {

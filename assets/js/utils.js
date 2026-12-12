@@ -196,6 +196,116 @@
             return timestamp;
         },
 
+        // ====================================================================
+        // Drill-down ("focus"): one calendar unit shown in its sub-buckets.
+        //   'YYYY'        a year in months
+        //   'YYYY-MM'     a month in days
+        //   'YYYY-MM-DD'  a day in hours
+        // The same string is P1 Monitor's `range` filter, which selects every
+        // record whose local timestamp starts with it.
+        // ====================================================================
+
+        /**
+         * Period the focus is shown in, or null for an invalid focus
+         */
+        focusPeriod(focus) {
+            if (typeof focus !== 'string') return null;
+            if (/^\d{4}$/.test(focus)) return 'months';
+            if (/^\d{4}-(0[1-9]|1[0-2])$/.test(focus)) return 'days';
+            if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(focus)) return 'hours';
+            return null;
+        },
+
+        /**
+         * Focus to open when a bucket of `period` is selected (the bucket's
+         * own calendar unit), or null when the period has no finer level
+         */
+        focusForBucket(timestamp, period) {
+            const date = this.toDate(timestamp);
+            if (!date) return null;
+            const y = String(date.getFullYear());
+            const m = String(date.getMonth() + 1).padStart(2, '0');
+            const d = String(date.getDate()).padStart(2, '0');
+            if (period === 'years') return y;
+            if (period === 'months') return `${y}-${m}`;
+            if (period === 'days') return `${y}-${m}-${d}`;
+            return null;
+        },
+
+        /**
+         * The focus one level up ('2025-11-14' → '2025-11'), null above a year
+         */
+        focusParent(focus) {
+            if (!this.focusPeriod(focus)) return null;
+            return focus.length > 4 ? focus.slice(0, focus.length - 3) : null;
+        },
+
+        /**
+         * The same unit `n` steps later (or earlier for negative n):
+         * focusShift('2025-01', -1) → '2024-12'
+         */
+        focusShift(focus, n) {
+            const parts = focus.split('-').map(Number);
+            const date = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+            if (parts.length === 1) date.setFullYear(date.getFullYear() + n);
+            else if (parts.length === 2) date.setMonth(date.getMonth() + n);
+            else date.setDate(date.getDate() + n);
+            return this.focusForBucket(date.getTime() / 1000, ['years', 'months', 'days'][parts.length - 1]);
+        },
+
+        /**
+         * True when the focus is the unit we are in now, or later
+         */
+        focusIsCurrent(focus) {
+            const now = this.focusForBucket(Date.now() / 1000, ['years', 'months', 'days'][focus.split('-').length - 1]);
+            return focus >= now;
+        },
+
+        /**
+         * Number of buckets in the focus: 12 months, 28-31 days, 24 hours
+         */
+        focusBuckets(focus) {
+            const parts = focus.split('-').map(Number);
+            if (parts.length === 1) return 12;
+            if (parts.length === 2) return new Date(parts[0], parts[1], 0).getDate();
+            return 24;
+        },
+
+        /**
+         * Toolbar label: "2025", "november 2025", "vrijdag 14 november 2025"
+         */
+        focusLabel(focus) {
+            const parts = focus.split('-').map(Number);
+            if (parts.length === 1) return String(parts[0]);
+            if (parts.length === 2) return `${this.monthNamesFull[parts[1] - 1]} ${parts[0]}`;
+            const date = new Date(parts[0], parts[1] - 1, parts[2]);
+            return `${this.dayNames[date.getDay()].toLowerCase()} ${parts[2]} ${this.monthNamesFull[parts[1] - 1]} ${parts[0]}`;
+        },
+
+        /**
+         * Short label for one level of the breadcrumb: "2025", "nov", "14 nov"
+         */
+        focusCrumb(focus) {
+            const parts = focus.split('-').map(Number);
+            if (parts.length === 1) return String(parts[0]);
+            if (parts.length === 2) return this.monthNamesShort[parts[1] - 1];
+            return `${parts[2]} ${this.monthNamesShort[parts[1] - 1]}`;
+        },
+
+        /**
+         * Rows (P1 Monitor or solar API) that fall inside the focus. Guards
+         * against an API that ignores `range`: rows outside it are dropped
+         * rather than shown under the wrong label.
+         * @param {Array} rows
+         * @param {string} focus
+         * @param {Function} timeOf - row → timestamp (unix seconds or local string)
+         */
+        rowsInFocus(rows, focus, timeOf) {
+            if (!Array.isArray(rows)) return [];
+            const period = { 4: 'years', 7: 'months', 10: 'days' }[focus.length];
+            return rows.filter(row => this.focusForBucket(timeOf(row), period) === focus);
+        },
+
         /**
          * Tariffs in EUR, as configured in P1 Monitor (see config.php):
          * { import, export } per kWh, { gas, water } per m³.

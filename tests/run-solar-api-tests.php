@@ -362,6 +362,61 @@ test('offset defaults to 0 and is clamped', function () use ($seededDb) {
     }
 });
 
+test('range selects one calendar unit, for drilling down', function () use ($seededDb) {
+    $day = request($seededDb, 'period=hours&zoom=25&range=2026-01-15');
+    if ($day !== null) {
+        assertSame(3, count($day['chartData'] ?? []), 'the hours of that day');
+        assertSame('2026-01-15', $day['range'] ?? null, 'range is echoed back');
+        assertClose(6.0, $day['stats']['totalEnergy'] ?? null, 'stats cover that day');
+    }
+
+    $otherDay = request($seededDb, 'period=hours&zoom=25&range=2026-01-14');
+    if ($otherDay !== null) {
+        assertSame([], $otherDay['chartData'] ?? null, 'no hours on a day without data');
+    }
+
+    $month = request($seededDb, 'period=days&zoom=32&range=2026-01');
+    if ($month !== null) {
+        assertSame(['2026-01-14', '2026-01-15'], array_column($month['chartData'] ?? [], 'timestamp'), 'the days of that month');
+    }
+
+    $emptyMonth = request($seededDb, 'period=days&zoom=32&range=2025-12');
+    if ($emptyMonth !== null) {
+        assertSame([], $emptyMonth['chartData'] ?? null, 'no days in a month without data');
+    }
+
+    $year = request($seededDb, 'period=months&zoom=13&range=2026');
+    if ($year !== null) {
+        assertSame(['2026-01'], array_column($year['chartData'] ?? [], 'timestamp'), 'the months of that year');
+    }
+
+    $paged = request($seededDb, 'period=hours&zoom=25&offset=2&range=2026-01-15');
+    if ($paged !== null) {
+        assertSame(0, $paged['offset'] ?? null, 'a range ignores offset');
+        assertSame(3, count($paged['chartData'] ?? []), 'and still returns the whole unit');
+    }
+
+    $plain = request($seededDb, 'period=hours&zoom=3');
+    if ($plain !== null) {
+        assertSame(false, array_key_exists('range', $plain), 'no range key without a range');
+    }
+});
+
+test('a range that does not fit the period is rejected', function () use ($seededDb) {
+    $cases = [
+        'period=days&range=2026-01-15'  => 'a day is not a range for days',
+        'period=hours&range=2026-02-30' => 'a date that does not exist',
+        'period=months&range=2026-01'   => 'a month is not a range for months',
+        'period=years&range=2026'       => 'years have no range',
+        'period=hours&range=2026-01-15%27' => 'trailing characters',
+    ];
+    foreach ($cases as $query => $what) {
+        $r = request($seededDb, $query);
+        if ($r === null) continue;
+        assertSame('Invalid range', $r['error'] ?? null, $what);
+    }
+});
+
 test('an unknown period is rejected rather than silently defaulted', function () use ($seededDb) {
     $r = request($seededDb, 'period=fortnights&zoom=5');
     if ($r === null) return;

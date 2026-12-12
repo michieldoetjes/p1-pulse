@@ -104,6 +104,12 @@ rather than positional arrays.
 History endpoints return newest-first; `getElectricityData()` clones and reverses into chronological
 order before building chart data.
 
+The powergas, financial and weather getters take an optional second argument `range`, passed as
+P1 Monitor's `range` option: only records whose local timestamp starts with it (`2025`, `2025-11`,
+`2025-11-14`). Drill-down uses it through `getElectricityFocus()` / `getCostFocus()`, which also
+filter the rows client-side (`P1Utils.rowsInFocus`) so an API that ignored `range` would show an
+empty period rather than the wrong one.
+
 Field-name quirk: P1 Monitor spells the local timestamp `TIMESTAMP_lOCAL` (lower-case `l`). The code
 matches the API, so do not "correct" it.
 
@@ -171,6 +177,11 @@ GET /custom/api/solar.php?period={hours|days|months|years}&zoom={N}&offset={M}
 `zoom` is clamped server-side: below 1 → 24; hours ≤ 168, days ≤ 365, months ≤ 24, years ≤ 10.
 `offset` (default 0, clamped to 0…100000) skips the newest M buckets, for paging back through
 history; `stats` cover only the returned window. Both are echoed back.
+
+`range` (drill-down) returns one calendar unit in the period one level finer, and ignores `offset`:
+`period=hours&range=YYYY-MM-DD` (the hours of that day, server time zone),
+`period=days&range=YYYY-MM`, `period=months&range=YYYY`. A range that does not fit the period, or
+is not a real date, gives `{"error": "Invalid range"}`. It is echoed back as `range` only when set.
 
 ```json
 {
@@ -714,6 +725,16 @@ toggle buttons; colours are re-read on `themechange`. Chart.js is only loaded on
   where the card has one (dashboard: "t.o.v. gisteren tot 14:25").
 - **Live**: `live()` refreshes the "Nu" card every `P1MonConfig.updateInterval` (at least 10 s),
   paused while the tab is hidden.
+- **Drill-down**: clicking a bar (on touch: a second tap on the same bar, the first shows the
+  tooltip), or a row label in the table view, opens that bucket one level finer: a year in months,
+  a month in days, a day in hours. `state.focus` is then the unit (`2025`, `2025-11`,
+  `2025-11-14`; URL `focus=`), the page's `load()` receives it and fetches that unit, prev/next
+  step through units of the same size, and a breadcrumb below the toolbar (`[data-drill-crumbs]`)
+  leads back up. Drilling in or out adds a browser history entry, so the back button goes up a
+  level; a period tab leaves the drilled-down view. A focus on the unit in progress (this month)
+  is compared with the same number of buckets of the unit before. Only levels the page offers are
+  reachable (costs has no hours, so its days do not open). Pass `drill: false` to turn it off.
+  The focus helpers are in `utils.js` (`focusPeriod`, `focusForBucket`, `focusShift`, …).
 
 ### dashboard.js
 
@@ -1094,6 +1115,7 @@ php tests/run-solar-api-tests.php              # the solar API only
 php tests/run-solar-api-tests.php --verbose    # also print every response body
 php tests/run-solar-api-tests.php --keep       # leave the temporary databases for inspection
 node tests/run-cost-guard-tests.js             # gas cost guard in api.js (not part of run-all.php)
+node tests/run-drilldown-tests.js              # drill-down focus helpers and fetches (not part of run-all.php)
 ```
 
 `tests/assert.php` holds the shared assertion helpers. `tests/run-solar-units-tests.php` pins

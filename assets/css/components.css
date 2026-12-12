@@ -363,6 +363,84 @@
     display: none;
 }
 
+/*
+ * Drill-down (P1Section): a drilled-down view shows one year, month or
+ * day, so the "last N" range control does not apply; the breadcrumb
+ * below the toolbar leads back up.
+ */
+.section-toolbar.is-focused .range-select,
+.section-toolbar.is-focused .range-buttons {
+    display: none;
+}
+
+.drill-crumbs {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+}
+
+.drill-crumbs[hidden] {
+    display: none;
+}
+
+.drill-crumbs .drill-up {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.drill-crumb-list {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+}
+
+.drill-crumb-list li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+}
+
+.drill-crumb-list li + li::before {
+    content: '/';
+    color: var(--text-secondary);
+    opacity: 0.6;
+}
+
+.drill-crumb {
+    padding: var(--space-1) var(--space-2);
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    /* Green that keeps its contrast in the dark theme */
+    color: var(--accent-success-text);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.drill-crumb:hover {
+    background-color: var(--bg-hover);
+}
+
+.drill-crumb.is-current {
+    color: var(--text-primary);
+    font-weight: 600;
+    cursor: default;
+}
+
+.drill-crumb.is-current:hover {
+    background: none;
+}
+
 .button-group {
     gap: var(--space-1);
 }
@@ -531,6 +609,20 @@
     background: var(--bg-hover);
 }
 
+/* Row label that opens the bucket (drill-down) */
+.table-drill {
+    padding: 0;
+    border: none;
+    background: none;
+    /* Green that keeps its contrast in the dark theme */
+    color: var(--accent-success-text);
+    font: inherit;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
 .legend-item {
     --c: var(--text-secondary);
     display: inline-flex;
@@ -666,6 +758,13 @@ button.legend-item[aria-pressed="false"] .legend-text {
     text-align: right;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.chart-tooltip-hint {
+    margin-top: 6px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
     white-space: nowrap;
 }
 
@@ -1014,6 +1113,10 @@ button.legend-item[aria-pressed="false"] .legend-text {
 
     .period-label {
         font-size: var(--text-sm);
+    }
+
+    .drill-crumbs {
+        flex-basis: 100%;
     }
 
     .range-select {

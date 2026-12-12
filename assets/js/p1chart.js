@@ -33,6 +33,12 @@
  * `stacked: true` stacks the bar series (negative values below zero);
  * line series stay unstacked. `prefix: '€ '` puts a currency before values.
  * With temperature enabled, points may carry tempMin, tempAvg and tempMax.
+ *
+ * chart.setSelectable(canSelect, onSelect) makes buckets clickable (used
+ * for drill-down by P1Section): canSelect(period) says whether the current
+ * period's buckets can be opened, onSelect(point, period) is called on a
+ * click, or on a second tap of the same bar on touch screens (the first
+ * tap shows the tooltip). Table rows get a button that does the same.
  */
 
 (function() {
@@ -90,6 +96,12 @@
             instance._onTheme = () => instance.render();
             document.addEventListener('themechange', instance._onTheme);
 
+            // Touch needs a tap to read the tooltip before a tap to drill in
+            instance._pointerType = 'mouse';
+            canvas.addEventListener('pointerdown', (e) => {
+                instance._pointerType = e.pointerType || 'mouse';
+            }, { passive: true });
+
             return instance;
         }
     };
@@ -105,7 +117,41 @@
             this.points = points || [];
             this.period = period;
             this.temperature = !!options.temperature && this.points.some(p => p.tempAvg !== undefined);
+            this._armed = null;
             this.render();
+        },
+
+        /**
+         * Make buckets clickable, see the header comment
+         */
+        setSelectable(canSelect, onSelect) {
+            this._canSelect = canSelect;
+            this._onSelect = onSelect;
+            if (this.chart) this.render();
+        },
+
+        /**
+         * True when the buckets now shown can be clicked
+         */
+        selectable() {
+            return !this.config.compact && typeof this._onSelect === 'function'
+                && (!this._canSelect || this._canSelect(this.period));
+        },
+
+        handleClick(event, chart) {
+            if (!this.selectable() || !event.native) return;
+            const hits = chart.getElementsAtEventForMode(event.native, 'index', { intersect: false }, false);
+            if (!hits.length) return;
+            const index = hits[0].index;
+            const point = this.points[index];
+            if (!point) return;
+
+            if (this._pointerType === 'touch' && this._armed !== index) {
+                this._armed = index;
+                return;
+            }
+            this._armed = null;
+            this._onSelect(point, this.period);
         },
 
         /**
@@ -202,6 +248,10 @@
                 maintainAspectRatio: false,
                 animation: prefersReducedMotion() ? false : { duration: 250 },
                 interaction: { mode: 'index', intersect: false },
+                onClick: (event, elements, chart) => this.handleClick(event, chart),
+                onHover: (event, elements, chart) => {
+                    chart.canvas.style.cursor = elements.length && this.selectable() ? 'pointer' : '';
+                },
                 layout: { padding: cfg.compact ? 0 : { top: 4 } },
                 plugins: {
                     legend: { display: false },
@@ -350,11 +400,23 @@
             });
 
             const body = table.createTBody();
+            const selectable = this.selectable();
             this.points.forEach(p => {
                 const row = body.insertRow();
                 const th = document.createElement('th');
                 th.scope = 'row';
-                th.textContent = P1Utils.formatTooltipTime(toDate(p), this.period);
+                const label = P1Utils.formatTooltipTime(toDate(p), this.period);
+                if (selectable) {
+                    const open = document.createElement('button');
+                    open.type = 'button';
+                    open.className = 'table-drill';
+                    open.textContent = label;
+                    open.title = `${label} openen`;
+                    open.addEventListener('click', () => this._onSelect(p, this.period));
+                    th.appendChild(open);
+                } else {
+                    th.textContent = label;
+                }
                 row.appendChild(th);
                 series.forEach(s => {
                     row.insertCell().textContent = format(s, p[s.key]);
@@ -483,6 +545,12 @@
             });
 
             el.replaceChildren(title, rows);
+            if (this.selectable()) {
+                const hint = document.createElement('div');
+                hint.className = 'chart-tooltip-hint';
+                hint.textContent = this._pointerType === 'touch' ? 'Tik nogmaals om in te zoomen' : 'Klik om in te zoomen';
+                el.appendChild(hint);
+            }
             el.hidden = false;
 
             // Position: centred above the point, flipped below if there is no
